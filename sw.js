@@ -8,16 +8,16 @@
  * 改版流程：把下面的 VERSION 加一，同时把 index.html 里的 ?v=N 加一。
  * activate 时会删掉所有旧缓存。
  */
-const VERSION = 'v3.0.2';
+const VERSION = 'v3.0.3';
 const CACHE = 'chaici-' + VERSION;
 
 const PRECACHE = [
   './',
   './index.html',
-  './styles.css?v=5',
-  './app.js?v=5',
-  './data/words.js?v=5',
-  './data/stories.js?v=5',
+  './styles.css?v=6',
+  './app.js?v=6',
+  './data/words.js?v=6',
+  './data/stories.js?v=6',
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png',
