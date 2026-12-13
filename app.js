@@ -3,7 +3,7 @@
   'use strict';
 
   var DAY = 86400000;
-  var APP_VERSION = '3.0.4';
+  var APP_VERSION = '3.0.5';
   var KEY = 'chaici.v3';                       /* 键名带版本号 */
   var LEGACY_KEYS = ['chaici.cet6.v1'];        /* 旧版本键名，读取时迁移 */
 
@@ -62,7 +62,11 @@
   function pct(a, b) { return b ? Math.round(a / b * 100) : 0; }
 
   /* 不规则变形（少数字，够用就行） */
-  var IRREG = { cling: 'clung', uphold: 'upheld', withhold: 'withheld', arise: 'arose', bear: 'bore', seek: 'sought', flee: 'fled' };
+  var IRREG = {
+    cling: 'clung', uphold: 'upheld', withhold: 'withheld',
+    arise: 'arose', bear: 'bore', seek: 'sought', flee: 'fled',
+    stride: 'strode', undergo: 'underwent'
+  };
 
   /* 一个词的“变形友好”正则：处理 y→ies、双写、e 省略、不规则 */
   function wordRe(w, flags) {
