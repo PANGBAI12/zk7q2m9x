@@ -3,7 +3,7 @@
   'use strict';
 
   var DAY = 86400000;
-  var APP_VERSION = '3.0.8';
+  var APP_VERSION = '3.0.9';
   var KEY = 'chaici.v3';                       /* 键名带版本号 */
   var LEGACY_KEYS = ['chaici.cet6.v1'];        /* 旧版本键名，读取时迁移 */
 
@@ -288,6 +288,24 @@
   var synth = window.speechSynthesis;
   var voice = null;
   var speakWarned = false;
+  var UA = navigator.userAgent || '';
+  var isIOS = /iPad|iPhone|iPod/.test(UA) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  var inWeChat = /MicroMessenger/i.test(UA);
+  var speechUnlocked = false;
+
+  /* 手机上第一次触摸时“解锁”语音引擎（iOS 必须由用户手势触发一次） */
+  function unlockSpeech() {
+    if (speechUnlocked || !synth) return;
+    speechUnlocked = true;
+    try {
+      var u = new SpeechSynthesisUtterance('a');
+      u.volume = 0.01;
+      u.rate = 2;
+      synth.speak(u);
+    } catch (e) { }
+  }
+  document.addEventListener('pointerdown', unlockSpeech, { once: true, passive: true });
+  document.addEventListener('touchstart', unlockSpeech, { once: true, passive: true });
   function pickVoice() {
     if (!synth) return null;
     var vs = synth.getVoices() || [];
@@ -330,7 +348,16 @@
   function warnSpeak(msg) {
     if (speakWarned) return;
     speakWarned = true;
-    toast(msg || '没有听到声音：这台设备可能没装英文语音。Windows 可到「设置 → 时间和语言 → 语言」添加 English (United States)；装完重启浏览器再试。');
+    if (msg) { toast(msg); return; }
+    var tip;
+    if (inWeChat) {
+      tip = '微信内置浏览器不支持朗读。点右上角「⋯」→「在浏览器中打开」，就能听到发音了。';
+    } else if (isIOS) {
+      tip = 'iPhone 上先确认三件事：① 侧面的静音拨片不在静音档；② 用 Safari 打开（不是微信/QQ 内置）；③ 媒体音量没调到 0。';
+    } else {
+      tip = '这台设备可能没装英文语音。Android 可在「设置 → 系统 → 语言与输入 → 文字转语音」装一个英文语音包；Windows 在「设置 → 时间和语言 → 语言」里添加 English (United States)。';
+    }
+    toast('没有听到声音。' + tip);
   }
   function speak(text, rate) {
     if (!synth) { warnSpeak('这个浏览器不支持语音朗读。'); return; }
@@ -361,7 +388,7 @@
       setTimeout(function () {
         if (started || synth.speaking || synth.pending) return;
         warnSpeak();
-      }, 1800);
+      }, 2600);
     } catch (e) { warnSpeak(); }
   }
 
@@ -795,6 +822,56 @@
   }
 
   /* ---------------- 渲染：故事 ---------------- */
+  function wordGroups(size) {
+    size = size || 15;
+    var out = [];
+    for (var i = 0; i < WORDS.length; i += size) out.push(WORDS.slice(i, i + size));
+    return out;
+  }
+  function openSeriesList() {
+    var gs = wordGroups(15);
+    var limit = ui.seriesLimit || 30;
+    var h = '<div class="detail"><div class="big" style="font-size:19px">例句串读</div>' +
+      '<div class="mut small" style="margin-top:6px">按词书顺序每 15 个词一组，' +
+      '把这一组的 15 条例句连起来读一遍，就是一次完整的复查。</div>' +
+      '<div class="block"><div class="k">选一组</div>';
+    gs.slice(0, limit).forEach(function (g, i) {
+      var done = g.filter(function (w) { return stOf(w.w.toLowerCase()) >= 1; }).length;
+      var a = i * 15 + 1, b = a + g.length - 1;
+      h += '<button class="wrow" data-act="openSeries" data-i="' + i + '" style="border-bottom:1px solid var(--line)">' +
+        '<span class="spacer"><span class="w">第 ' + (i + 1) + ' 组</span> ' +
+        '<span class="mut small">词书 ' + a + '–' + b + '</span>' +
+        '<div class="cn">已学 ' + done + '/' + g.length + '</div></span><span class="mut">›</span></button>';
+    });
+    h += '</div>';
+    if (gs.length > limit) {
+      h += '<div class="block"><button class="btn ghost wide" data-act="moreSeries">再加载 30 组</button></div>';
+    }
+    h += '<div class="block"><button class="act" data-act="closeSheet">关闭</button></div></div>';
+    openSheet(h);
+  }
+  function openSeries(gi) {
+    var g = wordGroups(15)[gi];
+    if (!g) return;
+    var a = gi * 15 + 1, b = a + g.length - 1;
+    var h = '<div class="detail"><div class="big" style="font-size:19px">第 ' + (gi + 1) + ' 组</div>' +
+      '<div class="mut small" style="margin-top:4px">词书 ' + a + '–' + b + ' · ' + g.length + ' 个词</div>' +
+      '<div class="block">';
+    g.forEach(function (w) {
+      h += '<div style="margin:0 0 16px">' +
+        '<button class="chip" data-act="detail" data-w="' + esc(w.w.toLowerCase()) + '">' + esc(w.w) + '</button> ' +
+        (w.ph ? '<span class="mut small">' + phonHtml(w) + '</span>' : '') +
+        '<div class="quote" style="font-size:14px;margin-top:6px">' + highlight(w) +
+        '<div class="excn">' + esc(w.exCn) + '</div></div>' +
+        '<div class="mut small" style="margin-top:4px">' + esc(w.core || '') + '</div>' +
+        '</div>';
+    });
+    h += '</div><div class="block"><div class="actrow">' +
+      '<button class="act on" data-act="drillSeries" data-i="' + gi + '">刷这 ' + g.length + ' 个词</button>' +
+      '<button class="act" data-act="openSeriesList">换一组</button>' +
+      '<button class="act" data-act="closeSheet">关闭</button></div></div></div>';
+    openSheet(h);
+  }
   function enrich(text, words) {
     var out = esc(text);
     words.forEach(function (w) {
@@ -808,7 +885,13 @@
     STORIES.forEach(function (s) { s.words.forEach(function (w) { cover[w.toLowerCase()] = 1; }); });
     var covN = Object.keys(cover).length;
     var h = '<div class="between"><h1 class="h1">故事</h1><span class="mut small">' + STORIES.length + ' 篇</span></div>' +
-      '<p class="mut small" style="margin:6px 0 12px">每篇对应词书的 15 个词，按顺序读下去，' + covN + ' 个词就串完了。</p>';
+      '<p class="mut small" style="margin:6px 0 12px">下面是 ' + STORIES.length + ' 篇精读故事（覆盖前 ' + covN + ' 词）。' +
+      '其余的词用「例句串读」，同样每 15 个词一组，一路读到 2345。</p>' +
+      '<div class="card" style="margin-bottom:14px;border:1.5px solid var(--teal);background:linear-gradient(180deg,#f2fbfa,#fff)">' +
+      '<div class="mut small" style="color:var(--teal-d);font-weight:600">全部 ' + WORDS.length + ' 词 · 每 15 个一组</div>' +
+      '<div class="h2" style="margin:6px 0 4px">例句串读</div>' +
+      '<div class="mut small">把一组 15 个词的例句连起来读，读完直接刷这 15 个词。</div>' +
+      '<button class="btn sm" style="margin-top:10px" data-act="openSeriesList">开始串读 →</button></div>';
     if (!STORIES.length) return h + '<div class="empty">故事还在写</div>';
 
     // 推荐：优先「已学得最多但还没读完」的那篇
@@ -930,7 +1013,7 @@
       '</div>';
 
     h += '<div class="card" style="margin-top:12px"><div class="h2" style="margin:0 0 8px">我的词表</div>' +
-      '<div class="mut small" style="line-height:1.8">内置 300 词之外，你可以把自己的词贴进来（每行 <b>word</b> + 空格/Tab + 中文释义）。' +
+      '<div class="mut small" style="line-height:1.8">内置 ' + WORDS.length + ' 词之外，你可以把自己的词贴进来（每行 <b>word</b> + 空格/Tab + 中文释义）。' +
       '自定义词 ' + (S.custom || []).length + ' 个。</div>' +
       '<div class="row" style="margin-top:12px;gap:10px;flex-wrap:wrap">' +
       '<button class="btn sm" data-act="openCustom">导入自定义词表</button>' +
@@ -960,7 +1043,7 @@
       '</div>' +
       '<div class="mut small" style="margin-top:10px;line-height:1.7">发现新版打不开或样式错乱时点它：注销离线缓存并重新加载。</div></div>';
 
-    h += '<div class="foot">拆词 · 六级 300 · v' + APP_VERSION + '<br>数据只存在这台设备的浏览器里<br>换手机前记得导出一次</div>';
+    h += '<div class="foot">拆词 · 六级词库 · v' + APP_VERSION + '<br>数据只存在这台设备的浏览器里<br>换手机前记得导出一次</div>';
     return h;
   }
 
@@ -1213,6 +1296,16 @@
       case 'status': ui.bookFilter.status = el.dataset.s; ui.bookLimit = 200; render(); return;
       case 'moreBook': ui.bookLimit += 200; render(); return;
       case 'story': openStory(Number(el.dataset.i)); return;
+      case 'openSeriesList': ui.seriesLimit = ui.seriesLimit || 30; openSeriesList(); return;
+      case 'moreSeries': ui.seriesLimit = (ui.seriesLimit || 30) + 30; openSeriesList(); return;
+      case 'openSeries': openSeries(Number(el.dataset.i)); return;
+      case 'drillSeries': {
+        var sgi = Number(el.dataset.i);
+        var sg = wordGroups(15)[sgi] || [];
+        closeSheet();
+        startSession('list', sg.map(function (x) { return x.w.toLowerCase(); }));
+        return;
+      }
       case 'drillStory': {
         var si = Number(el.dataset.i);
         var sw = (STORIES[si] || { words: [] }).words.map(function (x) { return x.toLowerCase(); });
@@ -1526,20 +1619,7 @@
   /* ---------------- 启动 ---------------- */
   render();
 
-  if (!Object.keys(S.cards).length && !localStorage.getItem(KEY + '.seen')) {
-    localStorage.setItem(KEY + '.seen', '1');
-    setTimeout(function () {
-      openSheet('<div class="detail"><div class="big" style="font-size:20px">欢迎</div>' +
-        '<div class="block"><div class="v" style="line-height:1.8">' +
-        '这里放的是 <b>300 个六级核心词</b>，每个词都有音标、例句、词根拆解，其中 66 个还配了易混词辨析。<br><br>' +
-        '<b>怎么用：</b>每局 5 个词。先自己想意思，点开看答案，然后自评——' +
-        '「忘了 / 模糊」会把这词挪到后面再考，直到你答对为止；「记得」会出一道题验证；' +
-        '「我熟」直接进<b>熟词本</b>，以后不再考你。<br><br>' +
-        '觉得哪个词不踏实，点卡片上的<b>「收进错词本」</b>，之后可以在「本子」页单独刷。<br><br>' +
-        '进度只存在这台设备上，换手机前记得在「我的」里导出备份。' +
-        '</div></div><div class="block"><button class="btn wide" data-act="closeSheet">知道了</button></div></div>');
-    }, 400);
-  }
+  /* 不再弹欢迎页 */
 
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     var hadController = !!navigator.serviceWorker.controller;
