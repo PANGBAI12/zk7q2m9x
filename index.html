@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,maximum-scale=1">
+<meta name="description" content="300 个六级核心词，真题风格例句 + 词根拆解 + 间隔重复，离线可用">
+<meta name="robots" content="noindex,nofollow">
+<title>拆词 · 六级 300</title>
+
+<!-- PWA / 颜色 -->
+<meta name="theme-color" content="#0ea5a4">
+<link rel="manifest" href="manifest.webmanifest">
+
+<!-- iOS 添加到主屏幕 -->
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="拆词">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+<meta name="mobile-web-app-capable" content="yes">
+
+<link rel="stylesheet" href="styles.css?v=4">
+</head>
+<body>
+<div id="app">
+  <main id="view"></main>
+  <nav id="tabs" aria-label="主导航">
+    <button data-tab="home" class="tab on"><span class="ico">◎</span><span>今日</span></button>
+    <button data-tab="book" class="tab"><span class="ico">▤</span><span>词书</span></button>
+    <button data-tab="story" class="tab"><span class="ico">❖</span><span>故事</span></button>
+    <button data-tab="bag" class="tab"><span class="ico">▣</span><span>本子</span></button>
+    <button data-tab="me" class="tab"><span class="ico">☺</span><span>我的</span></button>
+  </nav>
+</div>
+<div id="sheet" class="sheet" hidden><div class="sheet-mask" data-act="closeSheet"></div><div class="sheet-body" id="sheetBody"></div></div>
+<div id="session" class="session" hidden></div>
+<script src="data/words.js?v=4"></script>
+<script src="data/stories.js?v=4"></script>
+<script src="app.js?v=4"></script>
+</body>
+</html>
