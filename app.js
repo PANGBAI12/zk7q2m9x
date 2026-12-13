@@ -3,7 +3,7 @@
   'use strict';
 
   var DAY = 86400000;
-  var APP_VERSION = '3.0.3';
+  var APP_VERSION = '3.0.4';
   var KEY = 'chaici.v3';                       /* 键名带版本号 */
   var LEGACY_KEYS = ['chaici.cet6.v1'];        /* 旧版本键名，读取时迁移 */
 
@@ -60,6 +60,20 @@
   function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
   function norm(s) { return String(s || '').toLowerCase().replace(/[^a-z]/g, ''); }
   function pct(a, b) { return b ? Math.round(a / b * 100) : 0; }
+
+  /* 不规则变形（少数字，够用就行） */
+  var IRREG = { cling: 'clung', uphold: 'upheld', withhold: 'withheld', arise: 'arose', bear: 'bore', seek: 'sought', flee: 'fled' };
+
+  /* 一个词的“变形友好”正则：处理 y→ies、双写、e 省略、不规则 */
+  function wordRe(w, flags) {
+    var b = String(w).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    var alts = [b];
+    if (/y$/.test(w)) alts.push(b.slice(0, -1) + 'i');
+    if (/e$/.test(w)) alts.push(b.slice(0, -1));
+    if (/[bcdfghjklmnpqrstvwxz]$/.test(w)) alts.push(b + b.slice(-1));
+    if (IRREG[w.toLowerCase()]) alts.push(IRREG[w.toLowerCase()]);
+    return new RegExp('\\b(?:' + alts.join('|') + ')(?:s|es|ed|d|ing|ly)?\\b', flags || 'i');
+  }
 
   /* ---------------- 状态 ---------------- */
   function defaults() {
@@ -354,7 +368,7 @@
   }
   function blankOf(w) {
     var ex = w.ex || '';
-    var re = new RegExp('\\b' + w.w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\w*\\b', 'i');
+    var re = wordRe(w.w, 'i');
     var m = ex.match(re);
     if (!m) return { pre: ex, post: '', answer: w.w };
     return { pre: ex.slice(0, m.index), post: ex.slice(m.index + m[0].length), answer: m[0] };
@@ -379,10 +393,18 @@
     return { type: type, answer: w.w };
   }
   function highlight(w) {
-    return esc(w.ex).replace(
-      new RegExp('\\b(' + w.w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\w*)\\b', 'gi'),
-      '<span class="hl">$1</span>'
-    );
+    var re = wordRe(w.w, 'gi');
+    var out = w.ex || '';
+    var res = [], last = 0, m;
+    re.lastIndex = 0;
+    while ((m = re.exec(out)) !== null) {
+      res.push(esc(out.slice(last, m.index)));
+      res.push('<span class="hl">' + esc(m[0]) + '</span>');
+      last = m.index + m[0].length;
+      if (m[0].length === 0) re.lastIndex++;
+    }
+    res.push(esc(out.slice(last)));
+    return res.join('');
   }
 
   /* 音标：把 ' 和 , 统一成 IPA 的 ˈ / ˌ，并加粗重读音节 */
@@ -771,9 +793,7 @@
   function enrich(text, words) {
     var out = esc(text);
     words.forEach(function (w) {
-      var stem = w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      var alt = /e$/.test(w) ? stem + '|' + stem.slice(0, -1) : stem;
-      var re = new RegExp('\\b(?:' + alt + ')(?:s|es|ed|d|ing|ly)?\\b', 'gi');
+      var re = wordRe(w, 'gi');
       out = out.replace(re, '<span class="hl">$&</span>');
     });
     return out;
