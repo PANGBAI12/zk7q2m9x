@@ -3,7 +3,7 @@
   'use strict';
 
   var DAY = 86400000;
-  var APP_VERSION = '3.0.6';
+  var APP_VERSION = '3.0.7';
   var KEY = 'chaici.v3';                       /* 键名带版本号 */
   var LEGACY_KEYS = ['chaici.cet6.v1'];        /* 旧版本键名，读取时迁移 */
 
@@ -65,7 +65,8 @@
   var IRREG = {
     cling: 'clung', uphold: 'upheld', withhold: 'withheld',
     arise: 'arose', bear: 'bore', seek: 'sought', flee: 'fled',
-    stride: 'strode', undergo: 'underwent', fling: 'flung', spin: 'spun'
+    stride: 'strode', undergo: 'underwent', fling: 'flung', spin: 'spun',
+    shrink: 'shrank', withdraw: 'withdrew', overcome: 'overcame', overthrow: 'overthrown'
   };
 
   /* 一个词的“变形友好”正则：处理 y→ies、双写、e 省略、不规则 */
