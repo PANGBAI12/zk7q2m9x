@@ -3,7 +3,7 @@
   'use strict';
 
   var DAY = 86400000;
-  var APP_VERSION = '3.0.9';
+  var APP_VERSION = '3.0.10';
   var KEY = 'chaici.v3';                       /* 键名带版本号 */
   var LEGACY_KEYS = ['chaici.cet6.v1'];        /* 旧版本键名，读取时迁移 */
 
@@ -912,12 +912,10 @@
 
     STORIES.forEach(function (s, i) {
       var learned = s.words.filter(function (w) { return stOf(w.toLowerCase()) >= 1; }).length;
-      var first = WORDS.findIndex(function (o) { return o.w.toLowerCase() === s.words[0].toLowerCase(); });
-      var range = first >= 0 ? (first + 1) + '–' + (first + s.words.length) : '';
       h += '<div class="story"><div class="between" style="align-items:flex-start">' +
         '<div><h3 style="margin:0">' + esc(s.title) + '</h3>' +
         '<div class="mut small" style="margin-top:3px">#' + pad(i + 1) + ' · ' + esc(s.topic) +
-        (range ? ' · 词书 ' + range : '') + '</div></div>' +
+        ' · ' + s.words.length + ' 个词</div></div>' +
         (S.read[i] ? '<span class="badge known">读过</span>' : '<span class="badge">' + learned + '/15</span>') +
         '</div>' +
         '<div class="seg" style="height:5px;margin-top:10px"><i class="k3" style="width:' + pct(learned, 15) + '%"></i></div>' +
