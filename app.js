@@ -3,12 +3,15 @@
   'use strict';
 
   var DAY = 86400000;
-  var APP_VERSION = '3.0.2';
+  var APP_VERSION = '3.0.3';
   var KEY = 'chaici.v3';                       /* 键名带版本号 */
   var LEGACY_KEYS = ['chaici.cet6.v1'];        /* 旧版本键名，读取时迁移 */
 
   var BASE_WORDS = window.WORDS || [];
   var STORIES = window.STORIES || [];
+  BASE_WORDS.forEach(function (w) {
+    if ((!w.cn || !w.cn.length) && w.sed && w.sed.length) w.cn = w.sed.join('；');
+  });
   var WORDS = BASE_WORDS.slice();
   var MAP = new Map();
   var TOPICS = [];
@@ -69,7 +72,7 @@
         newPerDay: 15, perRound: 5, dailyGoal: 40,
         autoSpeak: true, hideCn: true,
         rate: 0.92, voiceName: '', voiceLang: '',
-        examDate: '', autoQuota: true, autoWrong: 2
+        examDate: '', autoQuota: true, autoWrong: 3, __v: 1
       }
     };
   }
@@ -101,6 +104,7 @@
     s.custom = s.custom || [];
     s.streak = Object.assign(d.streak, s.streak || {});
     s.settings = Object.assign(d.settings, s.settings || {});
+    if (!s.settings.__v) { s.settings.autoWrong = 3; s.settings.__v = 1; }
 
     Object.keys(s.cards).forEach(function (k) {
       var c = s.cards[k] || {};
@@ -141,6 +145,7 @@
   var ui = {
     tab: 'home',
     bookFilter: { topic: '全部', status: '全部', q: '' },
+    bookLimit: 200,
     session: null,
     sheetWord: null
   };
@@ -668,11 +673,13 @@
       return true;
     });
 
-    h += '<div class="mut small" style="margin:10px 2px 0">' + list.length + ' 个结果</div>';
+    var shown = list.slice(0, ui.bookLimit);
+    h += '<div class="mut small" style="margin:10px 2px 0">' + list.length + ' 个结果' +
+      (list.length > shown.length ? '（先显示前 ' + shown.length + ' 个）' : '') + '</div>';
     if (!list.length) return h + '<div class="empty">没有符合条件的词</div>';
 
     h += '<div class="list">';
-    list.forEach(function (w) {
+    shown.forEach(function (w) {
       var st = stOf(w.w.toLowerCase());
       var cls = st === 3 ? 'known' : st === 2 ? 'known' : st === 1 ? 'learning' : '';
       var badge = st === 3 ? '<span class="badge known">熟词</span>' : st === 2 ? '<span class="badge known">掌握</span>'
@@ -753,6 +760,9 @@
           '<button class="act" data-act="toggleFav" data-w="' + esc(k) + '">取消</button></div>';
       });
       h += '</div>';
+    }
+    if (list.length > shown.length) {
+      h += '<button class="btn ghost wide" style="margin-top:12px" data-act="moreBook">再加载 200 个</button>';
     }
     return h;
   }
@@ -945,9 +955,11 @@
       '<span class="pill gray">' + esc(w.topic) + '</span> <span class="pill gray">' + stName + '</span>' +
       (inWrong ? ' <span class="pill gray" style="background:#fdecea;color:#a2402f">错词本</span>' : '') + '</div>' +
       '<div class="block"><div class="k">释义</div><div class="v">' + senseHtml(w) + '</div></div>' +
-      '<div class="block"><div class="k">例句</div><div class="quote">' + highlight(w) +
-      excnBlock(w) + '<div style="margin-top:6px">' + trToggle() + '</div>' +
-      '<button class="btn ghost sm" style="margin-left:8px" data-act="speak" data-text="' + esc(w.ex) + '">🔊 读整句</button></div></div>';
+      (w.ex
+        ? '<div class="block"><div class="k">例句</div><div class="quote">' + highlight(w) +
+        excnBlock(w) + '<div style="margin-top:6px">' + trToggle() + '</div>' +
+        '<button class="btn ghost sm" style="margin-left:8px" data-act="speak" data-text="' + esc(w.ex) + '">🔊 读整句</button></div></div>'
+        : '<div class="block"><div class="k">例句</div><div class="mut small">这个词的例句还在补，先用释义和发音记。</div></div>');
 
     if (w.hook) body += '<div class="block"><div class="k">拆解</div><div class="hook">' + esc(w.hook) + '</div></div>';
     if (w.conf) body += '<div class="block"><div class="k">易混词</div><div class="conf">' + esc(w.conf) + '</div></div>';
@@ -1019,9 +1031,9 @@
         body += '<div class="reveal">' +
           '<div class="block" style="border:0;padding-top:6px"><div class="k">释义</div><div class="v">' +
           senseHtml(w, true) + '</div></div>' +
-          '<div class="block"><div class="k">例句</div><div class="quote" style="font-size:14px">' + highlight(w) +
-          (S.settings.hideCn ? excnBlock(w) : '<div class="excn">' + esc(w.exCn) + '</div>') +
-          (S.settings.hideCn ? '<div style="margin-top:6px">' + trToggle() + '</div>' : '') + '</div></div>' +
+          (w.ex ? '<div class="block"><div class="k">例句</div><div class="quote" style="font-size:14px">' + highlight(w) +
+            (S.settings.hideCn ? excnBlock(w) : '<div class="excn">' + esc(w.exCn) + '</div>') +
+            (S.settings.hideCn ? '<div style="margin-top:6px">' + trToggle() + '</div>' : '') + '</div></div>' : '') +
           (w.hook ? '<div class="block"><div class="k">拆解</div><div class="hook">' + esc(w.hook) + '</div></div>' : '') +
           (w.conf ? '<div class="block"><div class="k">易混</div><div class="conf">' + esc(w.conf) + '</div></div>' : '') +
           '</div>';
@@ -1065,8 +1077,8 @@
         '<b>' + (okk ? '答对了' : '答案是 ' + esc(w.w)) + '</b>' +
         (okk ? '' : (s.lastMode === 'choice' ? '你选的是 “' : '你写的是 “') + esc(s.lastGiven || '') + '”<br>') +
         esc(w.core || w.cn) + '</div>' +
-        '<div class="block" style="margin-top:14px"><div class="k">例句</div><div class="quote" style="font-size:14px">' +
-        highlight(w) + '<div class="excn">' + esc(w.exCn) + '</div></div></div>' +
+        (w.ex ? '<div class="block" style="margin-top:14px"><div class="k">例句</div><div class="quote" style="font-size:14px">' +
+          highlight(w) + '<div class="excn">' + esc(w.exCn) + '</div></div></div>' : '') +
         (w.hook ? '<div class="block"><div class="k">拆解</div><div class="hook">' + esc(w.hook) + '</div></div>' : '') +
         (w.conf ? '<div class="block"><div class="k">易混</div><div class="conf">' + esc(w.conf) + '</div></div>' : '') +
         '<div class="mut small" style="margin-top:12px">' +
@@ -1146,6 +1158,7 @@
       if (q) {
         q.addEventListener('input', function () {
           ui.bookFilter.q = q.value;
+          ui.bookLimit = 200;
           var pos = q.selectionStart;
           render();
           var nq = $('#q');
@@ -1171,8 +1184,9 @@
       case 'closeSheet': closeSheet(); return;
       case 'tab': ui.tab = el.dataset.t; render(); return;
       case 'speak': speak(el.dataset.text || el.dataset.w); return;
-      case 'topic': ui.bookFilter.topic = el.dataset.t; render(); return;
-      case 'status': ui.bookFilter.status = el.dataset.s; render(); return;
+      case 'topic': ui.bookFilter.topic = el.dataset.t; ui.bookLimit = 200; render(); return;
+      case 'status': ui.bookFilter.status = el.dataset.s; ui.bookLimit = 200; render(); return;
+      case 'moreBook': ui.bookLimit += 200; render(); return;
       case 'story': openStory(Number(el.dataset.i)); return;
       case 'drillStory': {
         var si = Number(el.dataset.i);
