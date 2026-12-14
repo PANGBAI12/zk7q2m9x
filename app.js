@@ -3,7 +3,7 @@
   'use strict';
 
   var DAY = 86400000;
-  var APP_VERSION = '3.0.10';
+  var APP_VERSION = '3.0.11';
   var KEY = 'chaici.v3';                       /* 键名带版本号 */
   var LEGACY_KEYS = ['chaici.cet6.v1'];        /* 旧版本键名，读取时迁移 */
 
@@ -60,6 +60,15 @@
   function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
   function norm(s) { return String(s || '').toLowerCase().replace(/[^a-z]/g, ''); }
   function pct(a, b) { return b ? Math.round(a / b * 100) : 0; }
+  function storageHealth() {
+    var o = { ls: false, idb: !!idb, cards: Object.keys((S && S.cards) || {}).length, at: (S && S._at) || 0 };
+    try {
+      localStorage.setItem('__p', '1');
+      o.ls = localStorage.getItem('__p') === '1';
+      localStorage.removeItem('__p');
+    } catch (e) { }
+    return o;
+  }
 
   /* 不规则变形（少数字，够用就行） */
   var IRREG = {
@@ -91,28 +100,15 @@
         newPerDay: 15, perRound: 5, dailyGoal: 40,
         autoSpeak: true, hideCn: true,
         rate: 0.92, voiceName: '', voiceLang: '',
-        examDate: '', autoQuota: true, autoWrong: 3, __v: 1
+        examDate: '', autoQuota: true, autoWrong: 3, theme: 'fresh', __v: 1
       }
     };
   }
   var S;
-  function load() {
-    var d = defaults(), raw = null, from = '';
-    try {
-      raw = localStorage.getItem(KEY);
-      if (raw) from = KEY;
-      for (var i = 0; !raw && i < LEGACY_KEYS.length; i++) {
-        var lr = localStorage.getItem(LEGACY_KEYS[i]);
-        if (lr) { raw = lr; from = LEGACY_KEYS[i]; }
-      }
-    } catch (e) { return d; }
-    if (!raw) return d;
+  var corrupted = false;
 
-    var s;
-    try { s = JSON.parse(raw); } catch (e) { return d; }
-    if (!s || typeof s !== 'object') return d;
-
-    /* 字段兜底迁移：缺什么补什么，多什么忽略 */
+  function normalizeState(s) {
+    var d = defaults();
     s.v = 3;
     s.cards = s.cards || {};
     s.days = s.days || {};
@@ -124,7 +120,6 @@
     s.streak = Object.assign(d.streak, s.streak || {});
     s.settings = Object.assign(d.settings, s.settings || {});
     if (!s.settings.__v) { s.settings.autoWrong = 3; s.settings.__v = 1; }
-
     Object.keys(s.cards).forEach(function (k) {
       var c = s.cards[k] || {};
       s.cards[k] = {
@@ -138,28 +133,111 @@
         wrongHits: c.wrongHits || 0
       };
     });
+    return s;
+  }
 
+  function load() {
+    var d = defaults(), raw = null, from = '';
+    try {
+      raw = localStorage.getItem(KEY);
+      if (raw) from = KEY;
+      for (var i = 0; !raw && i < LEGACY_KEYS.length; i++) {
+        var lr = localStorage.getItem(LEGACY_KEYS[i]);
+        if (lr) { raw = lr; from = LEGACY_KEYS[i]; }
+      }
+    } catch (e) { return d; }
+    if (!raw) return d;
+
+    var s;
+    try { s = JSON.parse(raw); } catch (e) { corrupted = true; return d; }
+    if (!s || typeof s !== 'object') return d;
+    normalizeState(s);
     if (from && from !== KEY) { try { localStorage.setItem(KEY, JSON.stringify(s)); } catch (e) { } }
     return s;
   }
 
+  /* ---------------- 双保险：IndexedDB 镜像 ---------------- */
+  var idb = null, idbTimer = null;
+  function openDB() {
+    return new Promise(function (resolve) {
+      if (!window.indexedDB) return resolve(null);
+      var req;
+      try { req = indexedDB.open('chaici-db', 1); } catch (e) { return resolve(null); }
+      req.onupgradeneeded = function () { try { req.result.createObjectStore('kv'); } catch (e) { } };
+      req.onsuccess = function () { resolve(req.result); };
+      req.onerror = function () { resolve(null); };
+    });
+  }
+  function idbPut(rec) {
+    if (!idb) return;
+    try { idb.transaction('kv', 'readwrite').objectStore('kv').put(rec, 'state'); } catch (e) { }
+  }
+  function idbGet() {
+    return new Promise(function (resolve) {
+      if (!idb) return resolve(null);
+      try {
+        var r = idb.transaction('kv', 'readonly').objectStore('kv').get('state');
+        r.onsuccess = function () { resolve(r.result || null); };
+        r.onerror = function () { resolve(null); };
+      } catch (e) { resolve(null); }
+    });
+  }
+  function idbMirror() {
+    clearTimeout(idbTimer);
+    idbTimer = setTimeout(function () { idbPut({ at: S._at || Date.now(), data: S }); }, 400);
+  }
+
   var quotaNoticed = false;
   function save() {
-    try {
-      localStorage.setItem(KEY, JSON.stringify(S));
-      return true;
-    } catch (e) {
+    S._at = Date.now();
+    var ok = false;
+    try { localStorage.setItem(KEY, JSON.stringify(S)); ok = true; }
+    catch (e) {
       if (!quotaNoticed) {
         quotaNoticed = true;
         setTimeout(function () {
-          alert('保存失败：浏览器存储空间可能满了。\n\n请先到「我的 → 备份」导出一次，再清掉一些旧记录。');
+          alert('保存失败：浏览器存储空间可能满了。\n\n请先到「我的 → 导出文件」备份一次，再清掉一些旧记录。');
         }, 0);
       }
-      return false;
     }
+    idbMirror();
+    return ok;
   }
   S = load();
   rebuildWords();
+
+  /* 请求持久化存储，减少被浏览器回收的概率 */
+  try {
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+  } catch (e) { }
+
+  /* 打开 IndexedDB，必要时用镜像恢复 */
+  openDB().then(function (db) {
+    idb = db;
+    if (!idb) return;
+    idbGet().then(function (rec) {
+      if (!rec || !rec.data) { idbPut({ at: S._at || Date.now(), data: S }); return; }
+      var localAt = S._at || 0;
+      if (corrupted || rec.at > localAt + 1000) {
+        S = normalizeState(rec.data);
+        rebuildWords();
+        save();
+        render();
+        setTimeout(function () { toast('已从本地备份恢复上一次的学习记录'); }, 300);
+      } else {
+        idbPut({ at: S._at || Date.now(), data: S });
+      }
+    });
+  });
+
+  /* 切后台 / 关闭页面时再存一次 */
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'hidden') save();
+  });
+  window.addEventListener('pagehide', function () {
+    save();
+    idbPut({ at: S._at || Date.now(), data: S });
+  });
 
   var ui = {
     tab: 'home',
@@ -589,8 +667,8 @@
   function ring(p, num, cap) {
     var r = 44, c = 2 * Math.PI * r, off = c * (1 - clamp(p, 0, 1));
     return '<div class="ring"><svg width="104" height="104" viewBox="0 0 104 104">' +
-      '<circle cx="52" cy="52" r="' + r + '" fill="none" stroke="#e3edef" stroke-width="9"/>' +
-      '<circle cx="52" cy="52" r="' + r + '" fill="none" stroke="#0ea5a4" stroke-width="9" stroke-linecap="round" ' +
+      '<circle cx="52" cy="52" r="' + r + '" fill="none" style="stroke:var(--line)" stroke-width="9"/>' +
+      '<circle cx="52" cy="52" r="' + r + '" fill="none" style="stroke:var(--teal)" stroke-width="9" stroke-linecap="round" ' +
       'stroke-dasharray="' + c.toFixed(1) + '" stroke-dashoffset="' + off.toFixed(1) + '"/></svg>' +
       '<div class="num"><b>' + num + '</b><span>' + cap + '</span></div></div>';
   }
@@ -745,6 +823,9 @@
         '<span class="mut">›</span></button>';
     });
     h += '</div>';
+    if (list.length > shown.length) {
+      h += '<button class="btn ghost wide" style="margin-top:12px" data-act="moreBook">再加载 200 个</button>';
+    }
     return h;
   }
 
@@ -814,9 +895,6 @@
           '<button class="act" data-act="toggleFav" data-w="' + esc(k) + '">取消</button></div>';
       });
       h += '</div>';
-    }
-    if (list.length > shown.length) {
-      h += '<button class="btn ghost wide" style="margin-top:12px" data-act="moreBook">再加载 200 个</button>';
     }
     return h;
   }
@@ -989,10 +1067,32 @@
     return '<div class="stepper"><button data-act="rate" data-d="-1">−</button><b>' +
       (S.settings.rate || 0.92).toFixed(2) + '</b><button data-act="rate" data-d="1">+</button></div>';
   }
+  var THEMES = {
+    fresh: ['#0ea5a4', '#fbbf24', '清爽'],
+    warm: ['#d9822b', '#f0b429', '暖阳'],
+    ink: ['#5b6ee1', '#f2b544', '夜蓝']
+  };
+  function themePicker() {
+    var cur = S.settings.theme || 'fresh';
+    var h = '<div class="themes">';
+    Object.keys(THEMES).forEach(function (k) {
+      var t = THEMES[k];
+      h += '<button class="theme-dot' + (cur === k ? ' on' : '') + '" data-act="theme" data-k="' + k + '" title="' + t[2] + '">' +
+        '<i style="background:linear-gradient(135deg,' + t[0] + ' 0 55%,' + t[1] + ' 55% 100%)"></i></button>';
+    });
+    h += '</div>';
+    return h;
+  }
+  function applyTheme() {
+    try { document.documentElement.setAttribute('data-theme', S.settings.theme || 'fresh'); } catch (e) { }
+  }
   function viewMe() {
     var st = S.settings, c = counts();
     var de = daysToExam();
     var h = '<h1 class="h1">我的</h1>';
+    h += '<div class="card" style="margin-top:14px"><div class="h2" style="margin:0 0 4px">配色</div>' +
+      '<div class="mut small" style="margin-bottom:10px">三种都试试，选顺眼的</div>' +
+      themePicker() + '</div>';
     h += '<div class="card" style="margin-top:14px"><div class="h2" style="margin:0 0 4px">学习设置</div>' +
       setRow('每天新词', st.autoQuota && de != null ? '按考试倒计时自动算，现在是 ' + newPerDay() + ' 个' : '不贪多，能坚持才是真的',
         stepper('newPerDay', st.newPerDay, 5, 50, 5)) +
@@ -1017,6 +1117,20 @@
       '<button class="btn sm" data-act="openCustom">导入自定义词表</button>' +
       ((S.custom || []).length ? '<button class="btn ghost sm" data-act="clearCustom" style="color:#ef6a5b">清空自定义</button>' : '') +
       '</div></div>';
+
+    var hs = storageHealth();
+    h += '<div class="card" style="margin-top:12px"><div class="h2" style="margin:0 0 8px">存储</div>' +
+      '<div class="mut small" style="line-height:1.9">' +
+      '浏览器存储：' + (hs.ls ? '正常 ✅' : '不可用 ⚠️') +
+      '　本地备份：' + (hs.idb ? '已开启 ✅' : '不可用 ⚠️') +
+      '<br>已保存 <b>' + hs.cards + '</b> 个词的记录' +
+      (hs.at ? '<br>上次保存：' + new Date(hs.at).toLocaleString() : '') +
+      '</div>' +
+      '<div class="mut small" style="margin-top:8px;line-height:1.6">' +
+      '如果这里的数字在重启浏览器后变成 0，说明系统在清本站数据。请用 Safari / Chrome 打开，' +
+      '用「添加到主屏幕」进入；不要用微信、QQ 的内置浏览器。' +
+      '</div>' +
+      '<div class="actrow"><button class="act" data-act="storageTest">测试存储</button></div></div>';
 
     h += '<div class="card" style="margin-top:12px"><div class="h2" style="margin:0 0 8px">数据</div>' +
       '<div class="mut small" style="line-height:2">共 ' + c.total + ' 词 · 已掌握 ' + c.mastered + ' · 学习中 ' + c.learn +
@@ -1386,6 +1500,27 @@
         save(); render(); return;
       }
       case 'tog': S.settings[el.dataset.k] = !S.settings[el.dataset.k]; save(); render(); return;
+      case 'theme': {
+        S.settings.theme = el.dataset.k;
+        save();
+        applyTheme();
+        render();
+        return;
+      }
+      case 'storageTest': {
+        var hs = storageHealth();
+        try {
+          localStorage.setItem('__probe', String(Date.now()));
+          var probe = localStorage.getItem('__probe');
+          localStorage.removeItem('__probe');
+          hs.probe = !!probe;
+        } catch (e) { hs.probe = false; }
+        alert('浏览器存储：' + (hs.probe ? '可写可读 ✅' : '不可写 ❌') +
+          '\nIndexedDB 备份：' + (hs.idb ? '可用 ✅' : '不可用 ❌') +
+          '\n已保存记录：' + hs.cards + ' 个词' +
+          '\n上次保存：' + (hs.at ? new Date(hs.at).toLocaleString() : '—'));
+        return;
+      }
       case 'rate': {
         var d = Number(el.dataset.d);
         var r = Math.round(((S.settings.rate || 0.92) + d * 0.05) * 100) / 100;
@@ -1615,6 +1750,7 @@
   }
 
   /* ---------------- 启动 ---------------- */
+  applyTheme();
   render();
 
   /* 不再弹欢迎页 */
