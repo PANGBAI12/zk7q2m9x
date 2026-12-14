@@ -3,7 +3,7 @@
   'use strict';
 
   var DAY = 86400000;
-  var APP_VERSION = '3.0.13';
+  var APP_VERSION = '3.0.14';
   var KEY = 'chaici.v3';                       /* 键名带版本号 */
   var LEGACY_KEYS = ['chaici.cet6.v1'];        /* 旧版本键名，读取时迁移 */
 
@@ -60,6 +60,13 @@
   function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
   function norm(s) { return String(s || '').toLowerCase().replace(/[^a-z]/g, ''); }
   function pct(a, b) { return b ? Math.round(a / b * 100) : 0; }
+  function ago(t) {
+    var s = Math.round((Date.now() - t) / 1000);
+    if (s < 60) return '刚刚';
+    if (s < 3600) return Math.floor(s / 60) + ' 分钟前';
+    if (s < 86400) return Math.floor(s / 3600) + ' 小时前';
+    return Math.floor(s / 86400) + ' 天前';
+  }
   function storageHealth() {
     var o = { ls: false, idb: !!idb, cards: Object.keys((S && S.cards) || {}).length, at: (S && S._at) || 0 };
     try {
@@ -189,6 +196,115 @@
     idbTimer = setTimeout(function () { idbPut({ at: S._at || Date.now(), data: S }); }, 400);
   }
 
+  /* ================= 云同步（GitHub 私有仓库） =================
+   * 令牌只从 URL 的 ?s=<base64> 里读，绝不写进仓库。
+   * 打开时：先本地 → 再拉云端，比 savedAt，谁新用谁。
+   * 改数据：先写本地，2.5 秒防抖后 PUT 云端。
+   */
+  var SYNC = {
+    on: false, owner: '', repo: '', path: 'chaici-state.json', token: '',
+    sha: null, state: 'off', msg: '', lastOk: 0, timer: null, busy: false
+  };
+
+  function b64utf8(s) { return btoa(unescape(encodeURIComponent(s))); }
+  function unb64utf8(s) { return decodeURIComponent(escape(atob(s))); }
+
+  function readSyncParam() {
+    var m = (location.search || '').match(/[?&]s=([^&]*)/);
+    if (!m) return null;
+    var raw = decodeURIComponent(m[1]).replace(/-/g, '+').replace(/_/g, '/');
+    while (raw.length % 4) raw += '=';
+    try { return JSON.parse(unb64utf8(raw)); } catch (e) { return null; }
+  }
+  function syncApi() {
+    return 'https://api.github.com/repos/' + SYNC.owner + '/' + SYNC.repo +
+      '/contents/' + encodeURIComponent(SYNC.path);
+  }
+  function syncHeaders() {
+    return {
+      'Authorization': 'Bearer ' + SYNC.token,
+      'Accept': 'application/vnd.github+json',
+      'Content-Type': 'application/json'
+    };
+  }
+  function snapshot() {
+    return { app: 'chaici-cet6', v: 3, savedAt: S._at || Date.now(), data: S };
+  }
+  function friendlyErr(e) {
+    var m = (e && e.message) || '';
+    if (/Failed to fetch|NetworkError|Load failed|network/i.test(m)) return '网络不通，等联网后会自动重试';
+    if (/401/.test(m)) return '令牌无效或已过期';
+    if (/403/.test(m)) return '没有权限（令牌可能缺少 repo 权限）';
+    if (/404/.test(m)) return '仓库不存在或令牌无权访问';
+    if (/409/.test(m)) return '版本冲突，请点「立即同步」';
+    return m || '未知错误';
+  }
+  function pullCloud() {
+    return fetch(syncApi() + '?ref=main&t=' + Date.now(), { headers: syncHeaders(), cache: 'no-store' })
+      .then(function (r) {
+        if (r.status === 404) return null;
+        if (r.status === 401) throw new Error('令牌无效或已过期');
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json().then(function (j) {
+          SYNC.sha = j.sha;
+          try { return JSON.parse(unb64utf8((j.content || '').replace(/\n/g, ''))); } catch (e) { return null; }
+        });
+      });
+  }
+  function pushCloud() {
+    if (!SYNC.on) return Promise.resolve();
+    if (SYNC.busy) { schedulePush(); return Promise.resolve(); }
+    SYNC.busy = true;
+    var body = {
+      message: 'chai ci sync ' + new Date().toISOString(),
+      content: b64utf8(JSON.stringify(snapshot())),
+      branch: 'main'
+    };
+    if (SYNC.sha) body.sha = SYNC.sha;
+    return fetch(syncApi(), { method: 'PUT', headers: syncHeaders(), body: JSON.stringify(body) })
+      .then(function (r) {
+        if (r.status === 401) throw new Error('令牌无效或已过期');
+        if (r.status === 409) throw new Error('版本冲突，请重新同步');
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json().then(function (j) { SYNC.sha = j.content && j.content.sha; });
+      })
+      .then(function () {
+        SYNC.state = 'ok'; SYNC.lastOk = Date.now(); SYNC.msg = '';
+      })
+      .catch(function (e) {
+        SYNC.state = 'err'; SYNC.msg = friendlyErr(e);
+      })
+      .then(function () {
+        SYNC.busy = false;
+        renderSyncBar();
+      });
+  }
+  function schedulePush() {
+    if (!SYNC.on) return;
+    clearTimeout(SYNC.timer);
+    SYNC.state = 'sync';
+    renderSyncBar();
+    SYNC.timer = setTimeout(function () { pushCloud(); }, 2500);
+  }
+
+  function syncText() {
+    if (SYNC.state === 'ok') return '已同步' + (SYNC.lastOk ? ' · ' + ago(SYNC.lastOk) : '');
+    if (SYNC.state === 'err') return '同步失败：' + (SYNC.msg || '网络不通');
+    return '正在同步…';
+  }
+  function renderSyncBar() {
+    var el = document.getElementById('syncbar');
+    if (!el) return;
+    el.className = 'syncbar ' + (SYNC.state === 'ok' ? 'ok' : SYNC.state === 'err' ? 'err' : 'pending');
+    el.innerHTML = '<span class="sdot"></span>' + esc(syncText());
+  }
+  function syncBar() {
+    if (!SYNC.on) return '';
+    return '<div id="syncbar" class="syncbar ' +
+      (SYNC.state === 'ok' ? 'ok' : SYNC.state === 'err' ? 'err' : 'pending') + '">' +
+      '<span class="sdot"></span>' + esc(syncText()) + '</div>';
+  }
+
   var quotaNoticed = false;
   function save() {
     S._at = Date.now();
@@ -203,6 +319,7 @@
       }
     }
     idbMirror();
+    schedulePush();
     return ok;
   }
   S = load();
@@ -829,6 +946,7 @@
 
     var h = '<div class="hero"><div class="between"><h1 class="h1">今天</h1>' +
       '<span class="mut small">' + dateStr + '</span></div></div>';
+    h += syncBar();
 
     /* 一条记录都没有：很可能是浏览器清过数据，直接给恢复入口 */
     if (!Object.keys(S.cards).length) {
@@ -1255,6 +1373,17 @@
       '</div></div>';
 
     var hs = storageHealth();
+    if (SYNC.on) {
+      h += '<div class="card" style="margin-top:12px"><div class="h2" style="margin:0 0 8px">云同步</div>' +
+        '<div class="mut small" style="line-height:1.8">仓库：' + esc(SYNC.owner + '/' + SYNC.repo) + '<br>' +
+        '状态：<b>' + esc(syncText()) + '</b></div>' +
+        '<div class="k" style="margin-top:12px">当前地址</div>' +
+        '<div class="urlbox">' + esc(location.href) + '</div>' +
+        '<div class="mut small" style="margin-top:6px">这个地址里带着令牌，别发给别人，也别发到群里。</div>' +
+        '<div class="actrow">' +
+        '<button class="act on" data-act="syncNow">立即同步</button>' +
+        '<button class="act" data-act="copyLink">复制链接</button></div></div>';
+    }
     h += '<div class="card" style="margin-top:12px"><div class="h2" style="margin:0 0 8px">存储</div>' +
       '<div class="mut small" style="line-height:1.9">' +
       '浏览器存储：' + (hs.ls ? '正常 ✅' : '不可用 ⚠️') +
@@ -1554,6 +1683,39 @@
       case 'quickBackup': {
         if (!autoBackup(false)) {
           alert('自动备份已关闭。可以在「我的」里打开，或直接用「导出文件」。');
+        }
+        return;
+      }
+      case 'syncNow': {
+        if (!SYNC.on) return;
+        SYNC.state = 'sync'; SYNC.msg = '';
+        render();
+        pullCloud().then(function (cloud) {
+          if (cloud && cloud.data && (cloud.savedAt || 0) > (S._at || 0)) {
+            S = normalizeState(cloud.data);
+            S._at = cloud.savedAt;
+            rebuildWords();
+            try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { }
+            idbPut({ at: S._at, data: S });
+            SYNC.state = 'ok'; SYNC.lastOk = Date.now();
+            render();
+            toast('已用云端版本覆盖本地');
+          } else {
+            pushCloud().then(function () { render(); });
+          }
+        }).catch(function (e) {
+          SYNC.state = 'err';
+          SYNC.msg = friendlyErr(e);
+          render();
+        });
+        return;
+      }
+      case 'copyLink': {
+        var u = location.href;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(u).then(function () { toast('链接已复制'); }, function () { alert(u); });
+        } else {
+          alert(u);
         }
         return;
       }
@@ -1930,6 +2092,38 @@
   /* ---------------- 启动 ---------------- */
   applyTheme();
   render();
+
+  /* 云同步：配置来自 URL 的 ?s=<base64> */
+  (function initSync() {
+    var cfg = readSyncParam();
+    if (!cfg || !cfg.token || !cfg.repo) return;
+    SYNC.on = true;
+    SYNC.owner = cfg.owner || 'PANGBAI12';
+    SYNC.repo = cfg.repo;
+    SYNC.path = cfg.path || 'chaici-state.json';
+    SYNC.token = cfg.token;
+    SYNC.state = 'sync';
+    render();
+    pullCloud().then(function (cloud) {
+      var localAt = S._at || 0;
+      if (cloud && cloud.data && (cloud.savedAt || 0) > localAt) {
+        S = normalizeState(cloud.data);
+        S._at = cloud.savedAt;
+        rebuildWords();
+        try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { }
+        idbPut({ at: S._at, data: S });
+        SYNC.state = 'ok'; SYNC.lastOk = Date.now();
+        render();
+        toast('已从云端恢复最新进度');
+        return;
+      }
+      return pushCloud();
+    }).catch(function (e) {
+      SYNC.state = 'err';
+      SYNC.msg = friendlyErr(e);
+      renderSyncBar();
+    });
+  })();
 
   /* 不再弹欢迎页 */
 
