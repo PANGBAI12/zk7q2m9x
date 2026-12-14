@@ -3,7 +3,7 @@
   'use strict';
 
   var DAY = 86400000;
-  var APP_VERSION = '3.0.12';
+  var APP_VERSION = '3.0.13';
   var KEY = 'chaici.v3';                       /* 键名带版本号 */
   var LEGACY_KEYS = ['chaici.cet6.v1'];        /* 旧版本键名，读取时迁移 */
 
@@ -101,7 +101,7 @@
         newPerDay: 15, perRound: 5, dailyGoal: 40,
         autoSpeak: true, hideCn: true,
         rate: 0.92, voiceName: '', voiceLang: '',
-        examDate: '', autoQuota: true, autoWrong: 3, theme: 'fresh', __v: 1
+        examDate: '', autoQuota: true, autoWrong: 3, theme: 'fresh', autoBackup: true, __v: 1
       }
     };
   }
@@ -830,6 +830,17 @@
     var h = '<div class="hero"><div class="between"><h1 class="h1">今天</h1>' +
       '<span class="mut small">' + dateStr + '</span></div></div>';
 
+    /* 一条记录都没有：很可能是浏览器清过数据，直接给恢复入口 */
+    if (!Object.keys(S.cards).length) {
+      h += '<div class="card" style="border:1.5px solid var(--yellow);background:#fffdf6">' +
+        '<div class="h2" style="margin:0 0 6px">还没有学习记录</div>' +
+        '<div class="mut small" style="line-height:1.6">如果你之前背过，多半是浏览器把本站数据清掉了。' +
+        '用之前存到手机的备份文件恢复一下，进度就能找回来。</div>' +
+        '<div class="actrow">' +
+        '<button class="act on" data-act="restoreFromFile">从备份恢复</button>' +
+        '<button class="act" data-act="start">从头开始</button></div></div>';
+    }
+
     h += '<div class="card"><div class="ringwrap">' + ring(done / goal, done, '/ ' + goal + ' 词次') +
       '<div><div style="font-size:15px;font-weight:650;margin-bottom:6px">' +
       (avail === 0 ? '今天能背的都背完了' : done >= goal ? '今天的目标完成了' : '还差 ' + (goal - done) + ' 词次') + '</div>' +
@@ -1227,6 +1238,7 @@
       setRow('每局词数', '一局的时间长度', stepper('perRound', st.perRound, 3, 10, 1)) +
       setRow('每日目标（词次）', '进度环按这个算', stepper('dailyGoal', st.dailyGoal, 10, 100, 5)) +
       setRow('错几次自动进错词本', '0 = 只手动收', stepper('autoWrong', st.autoWrong, 0, 5, 1)) +
+      setRow('自动备份', '每次打卡存一份到手机「下载」文件夹', toggleSwitch('autoBackup', st.autoBackup)) +
       setRow('自动朗读', '翻开卡片时自动读一遍', toggleSwitch('autoSpeak', st.autoSpeak)) +
       setRow('朗读音色', '中文嗓音读英文会很怪，这里可以换', voiceSelect()) +
       setRow('朗读语速', '调慢一点更容易听清重音', rateCtrl()) +
@@ -1251,10 +1263,12 @@
       (hs.at ? '<br>上次保存：' + new Date(hs.at).toLocaleString() : '') +
       '</div>' +
       '<div class="mut small" style="margin-top:8px;line-height:1.6">' +
-      '如果这里的数字在重启浏览器后变成 0，说明系统在清本站数据。请用 Safari / Chrome 打开，' +
-      '用「添加到主屏幕」进入；不要用微信、QQ 的内置浏览器。' +
+      '如果这里的数字在重启浏览器后变成 0，说明浏览器在清本站数据。最常见的原因：' +
+      '<b>无痕 / 隐私模式</b>，或设置里开了「退出时清除浏览数据」。' +
+      '关掉这两项，或者干脆用「自动备份」把进度存进手机文件里。' +
       '</div>' +
-      '<div class="actrow"><button class="act" data-act="storageTest">测试存储</button></div></div>';
+      '<div class="actrow"><button class="act" data-act="storageTest">测试存储</button>' +
+      '<button class="act on" data-act="quickBackup">立即备份</button></div></div>';
 
     h += '<div class="card" style="margin-top:12px"><div class="h2" style="margin:0 0 8px">数据</div>' +
       '<div class="mut small" style="line-height:2">共 ' + c.total + ' 词 · 已掌握 ' + c.mastered + ' · 学习中 ' + c.learn +
@@ -1532,10 +1546,18 @@
         save();
         checkinSound();
         confetti();
+        autoBackup(true);
         render();
         setTimeout(function () { toast('打卡成功 · 连续 ' + S.streak.cur + ' 天'); }, 200);
         return;
       }
+      case 'quickBackup': {
+        if (!autoBackup(false)) {
+          alert('自动备份已关闭。可以在「我的」里打开，或直接用「导出文件」。');
+        }
+        return;
+      }
+      case 'restoreFromFile': openRestoreSheet(); return;
       case 'detail': openDetail(el.dataset.w); return;
       case 'closeSheet': closeSheet(); return;
       case 'tab': ui.tab = el.dataset.t; render(); return;
@@ -1725,6 +1747,26 @@
   });
 
   /* ---------------- 导入导出 ---------------- */
+  /* 存一份到手机的「下载」目录：浏览器清数据也删不掉它 */
+  function autoBackup(silent) {
+    if (!S.settings.autoBackup) return false;
+    try {
+      var payload = { app: 'chaici-cet6', v: 3, at: new Date().toISOString(), data: S };
+      var blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = '拆词备份-' + today() + '.json';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(function () { URL.revokeObjectURL(url); a.remove(); }, 1200);
+      if (!silent) toast('已存一份备份到手机的「下载」文件夹');
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
   function exportData() {
     var payload = { app: 'chaici-cet6', v: 3, exportedAt: new Date().toISOString(), data: S };
     var blob = new Blob([JSON.stringify(payload, null, 1)], { type: 'application/json' });
