@@ -3,7 +3,7 @@
   'use strict';
 
   var DAY = 86400000;
-  var APP_VERSION = '3.0.11';
+  var APP_VERSION = '3.0.12';
   var KEY = 'chaici.v3';                       /* 键名带版本号 */
   var LEGACY_KEYS = ['chaici.cet6.v1'];        /* 旧版本键名，读取时迁移 */
 
@@ -94,6 +94,7 @@
     return {
       v: 3,
       cards: {}, days: {}, sessions: [],
+      checkins: {},
       wrong: [], fav: [], read: {}, custom: [],
       streak: { cur: 0, best: 0, last: '' },
       settings: {
@@ -113,6 +114,7 @@
     s.cards = s.cards || {};
     s.days = s.days || {};
     s.sessions = s.sessions || [];
+    s.checkins = s.checkins || {};
     s.wrong = s.wrong || [];
     s.fav = s.fav || [];
     s.read = s.read || {};
@@ -404,6 +406,28 @@
     }
   }
   function voiceCount() { return synth ? (synth.getVoices() || []).length : 0; }
+
+  /* 没有内置语音时，用有道的公开音频接口兜底（只需网络） */
+  var audioEl = null, lastAudioUrl = '';
+  function speakOnline(text) {
+    var t = String(text || '').trim();
+    if (!t) return false;
+    if (t.length > 220) t = t.slice(0, 220);
+    var url = 'https://dict.youdao.com/dictvoice?type=2&audio=' + encodeURIComponent(t);
+    try {
+      if (!audioEl) {
+        audioEl = new Audio();
+        audioEl.preload = 'auto';
+      }
+      lastAudioUrl = url;
+      audioEl.src = url;
+      var p = audioEl.play();
+      if (p && p.catch) p.catch(function () { });
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
   function currentVoice() {
     if (!synth) return null;
     var vs = synth.getVoices() || [];
@@ -420,8 +444,88 @@
     t.className = 'toast';
     t.textContent = msg;
     document.body.appendChild(t);
-    setTimeout(function () { t.classList.add('out'); }, 3600);
-    setTimeout(function () { if (t.parentNode) t.parentNode.removeChild(t); }, 4300);
+   setTimeout(function () { t.classList.add('out'); }, 3600);
+   setTimeout(function () { if (t.parentNode) t.parentNode.removeChild(t); }, 4300);
+ }
+
+  /* ---------- 打卡音效（WebAudio 合成，不依赖音频文件） ---------- */
+  var actx = null;
+  function tone(freq, at, dur, vol) {
+    if (!actx) return;
+    var o = actx.createOscillator(), g = actx.createGain();
+    o.type = 'sine';
+    o.frequency.value = freq;
+    var t0 = actx.currentTime + at;
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(vol, t0 + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    o.connect(g);
+    g.connect(actx.destination);
+    o.start(t0);
+    o.stop(t0 + dur + 0.05);
+  }
+  function checkinSound() {
+    try {
+      if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+      if (actx.state === 'suspended') actx.resume();
+      [523.25, 659.25, 783.99, 1046.50].forEach(function (f, i) { tone(f, i * 0.085, 0.32, 0.16); });
+      tone(1318.51, 0.38, 0.5, 0.10);
+    } catch (e) { }
+  }
+
+  /* ---------- 礼花 ---------- */
+  function confetti() {
+    var cv = document.createElement('canvas');
+    var dpr = window.devicePixelRatio || 1;
+    var W = window.innerWidth, H = window.innerHeight;
+    cv.width = W * dpr;
+    cv.height = H * dpr;
+    cv.style.cssText = 'position:fixed;left:0;top:0;width:' + W + 'px;height:' + H +
+      'px;pointer-events:none;z-index:9999';
+    document.body.appendChild(cv);
+    var ctx = cv.getContext('2d');
+    ctx.scale(dpr, dpr);
+    var colors = ['#f4a742', '#0ea5a4', '#5b6ee1', '#ef6a5b', '#fbbf24', '#7fd8d6', '#ffffff'];
+    var parts = [];
+    for (var i = 0; i < 130; i++) {
+      parts.push({
+        x: W * 0.5 + (Math.random() - 0.5) * 140,
+        y: H * 0.40,
+        vx: (Math.random() - 0.5) * 11,
+        vy: -Math.random() * 12 - 3,
+        g: 0.26 + Math.random() * 0.14,
+        s: 5 + Math.random() * 6,
+        c: colors[(Math.random() * colors.length) | 0],
+        r: Math.random() * Math.PI,
+        vr: (Math.random() - 0.5) * 0.32
+      });
+    }
+    var last = performance.now();
+    function frame(now) {
+      var dt = Math.min(32, now - last) / 16;
+      last = now;
+      ctx.clearRect(0, 0, W, H);
+      var alive = 0;
+      for (var i = 0; i < parts.length; i++) {
+        var p = parts[i];
+        p.vy += p.g * dt;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.r += p.vr * dt;
+        if (p.y > H + 50) continue;
+        alive++;
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.r);
+        ctx.fillStyle = p.c;
+        ctx.fillRect(-p.s / 2, -p.s / 4, p.s, p.s / 2);
+        ctx.restore();
+      }
+      if (alive > 0) requestAnimationFrame(frame);
+      else if (cv.parentNode) cv.parentNode.removeChild(cv);
+    }
+    requestAnimationFrame(frame);
+    setTimeout(function () { if (cv.parentNode) cv.parentNode.removeChild(cv); }, 4500);
   }
   function warnSpeak(msg) {
     if (speakWarned) return;
@@ -438,10 +542,15 @@
     toast('没有听到声音。' + tip);
   }
   function speak(text, rate) {
-    if (!synth) { warnSpeak('这个浏览器不支持语音朗读。'); return; }
     if (text && typeof text === 'object') text = text.w || '';
     text = String(text || '').trim();
     if (!text) return;
+    /* 华为浏览器等没有 speechSynthesis，直接走联网音频 */
+    if (!synth) {
+      if (!speakOnline(text)) warnSpeak('这个浏览器没有内置朗读，联网音频也加载失败了。');
+      return;
+    }
+    var fellBack = false;
     try {
       if (synth.paused) synth.resume();
       if (synth.speaking || synth.pending) synth.cancel();
@@ -465,6 +574,7 @@
       }, 160);
       setTimeout(function () {
         if (started || synth.speaking || synth.pending) return;
+        if (!fellBack && speakOnline(text)) { fellBack = true; return; }
         warnSpeak();
       }, 2600);
     } catch (e) { warnSpeak(); }
@@ -735,6 +845,20 @@
       (avail === 0 ? '加练一局 · ' : '开始一局 · ') + (S.settings.perRound || 5) + ' 词</button>' +
       '<div class="mut small" style="text-align:center;margin-top:9px">' +
       (avail > 0 ? '先复习到期词，再学新词 · 约 2 分钟' : '新词配额和到期复习都清完了 · 加练随机抽已学过的词') + '</div></div>';
+
+    /* 今日打卡 */
+    var quota = newPerDay();
+    var checked = !!S.checkins[today()];
+    var met = quota > 0 && log.nw >= quota;
+    if (met && !checked) {
+      h += '<div class="card checkin-card">' +
+        '<div class="checkin-emoji">🎉</div>' +
+        '<div class="h2" style="margin:6px 0 4px">今天 ' + quota + ' 个新词学完了</div>' +
+        '<div class="mut small">打个卡，把这一天记下来</div>' +
+        '<button class="btn wide" style="margin-top:12px" data-act="checkin">打卡</button></div>';
+    } else if (checked) {
+      h += '<div class="card checkin-done"><span>✅</span> 今天已打卡 · 连续 ' + S.streak.cur + ' 天</div>';
+    }
 
     h += '<div class="quick">' +
       '<button class="qcard" data-act="tab" data-t="bag"><b>' + S.wrong.length + '</b><span>错词本</span></button>' +
@@ -1136,7 +1260,8 @@
       '<div class="mut small" style="line-height:2">共 ' + c.total + ' 词 · 已掌握 ' + c.mastered + ' · 学习中 ' + c.learn +
       ' · 熟词 ' + c.known + ' · 未学 ' + c.fresh +
       '<br>日志 ' + Object.keys(S.days).length + ' 天 · 错词本 ' + S.wrong.length +
-      ' · 收藏 ' + S.fav.length + ' · 练习 ' + S.sessions.length + ' 次</div>' +
+      ' · 收藏 ' + S.fav.length + ' · 练习 ' + S.sessions.length + ' 次' +
+      ' · 打卡 ' + Object.keys(S.checkins).length + ' 天</div>' +
       '<div class="row" style="margin-top:14px;gap:10px;flex-wrap:wrap">' +
       '<button class="btn ghost sm" data-act="export">导出文件</button>' +
       '<button class="btn ghost sm" data-act="import">导入文件</button>' +
@@ -1400,6 +1525,17 @@
 
     switch (act) {
       case 'start': startSession('mix'); return;
+      case 'checkin': {
+        if (S.checkins[today()]) return;
+        S.checkins[today()] = 1;
+        touchStreak();
+        save();
+        checkinSound();
+        confetti();
+        render();
+        setTimeout(function () { toast('打卡成功 · 连续 ' + S.streak.cur + ' 天'); }, 200);
+        return;
+      }
       case 'detail': openDetail(el.dataset.w); return;
       case 'closeSheet': closeSheet(); return;
       case 'tab': ui.tab = el.dataset.t; render(); return;
